@@ -3,6 +3,8 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { db, hashPassword, verifyPassword } = require('./db');
 
+if (process.env.SEED_DEMO === '1') require('./seed-demo')(); // só para pré-visualizações
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const SECURE = process.env.NODE_ENV === 'production';

@@ -2,9 +2,10 @@
 // Os professores são os da escola; alunos, emails e mensagens são fictícios.
 const { db, hashPassword } = require('./db');
 
+function run() {
 if (db.prepare("SELECT COUNT(*) c FROM users WHERE role<>'admin'").get().c > 0) {
   console.log('Já existem utilizadores — nada a fazer.');
-  process.exit(0);
+  return;
 }
 const pw = hashPassword('demo1234');
 const addUser = (name, email, role, instruments, phone = '', bio = '') =>
@@ -64,3 +65,6 @@ db.prepare('INSERT INTO messages(from_id,to_id,body) VALUES (?,?,?)').run(ivo, t
 
 console.log('Dados de demonstração criados. Todas as contas: palavra-passe "demo1234".');
 console.log('  Professor: ivo@demo.guitaracademy.pt   Aluno: tiago@demo.guitaracademy.pt');
+}
+module.exports = run;
+if (require.main === module) run();

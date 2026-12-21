@@ -19,3 +19,11 @@ Sem `ADMIN_PASSWORD`, é gerada uma palavra-passe aleatória e escrita na consol
 ## Produção
 - `NODE_ENV=production` (cookies `Secure`), atrás de HTTPS (Render, Railway, Fly.io, VPS…). `DATA_DIR` aponta para um disco persistente.
 - Faça cópias de segurança de `data/academy.db`.
+
+## Publicar no Render (pré-visualização)
+1. render.com → **New → Blueprint** → escolha este repositório.
+2. Indique `ADMIN_EMAIL` e `ADMIN_PASSWORD` quando pedido.
+3. No fim fica com um endereço `https://….onrender.com`.
+
+O plano gratuito **apaga a base de dados** a cada reinício e adormece sem visitas — serve só para ver o site. Para uso real:
+plano **Starter** + um **Disk** montado em `/var/data` e `DATA_DIR=/var/data`, e **remover `SEED_DEMO`**.

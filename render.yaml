@@ -1,0 +1,20 @@
+# Blueprint do Render: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: guitar-academy
+    runtime: node
+    plan: free            # pré-visualização. Para uso real: plan starter + disco (ver README)
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22
+      - key: ADMIN_EMAIL
+        sync: false       # o Render pede-lhe este valor
+      - key: ADMIN_PASSWORD
+        sync: false       # o Render pede-lhe este valor
+      - key: SEED_DEMO
+        value: "1"        # carrega alunos/aulas fictícios. APAGUE esta variável em produção
