@@ -103,19 +103,39 @@ function renderLogin(msg) {
     <div id="le" class="msg err" ${msg ? '' : 'hidden'}>${esc(msg || '')}</div>
     <button class="btn btn-dark" style="justify-content:center">Entrar</button></form>
     <a class="back" href="/">← Voltar ao site</a></div></div>`;
+  let pending = null; // email+palavra-passe já validados, à espera do código
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    try { await api('/login', 'POST', f); await boot(); }
-    catch (err) { const m = $('#le'); m.hidden = false; m.textContent = err.message; }
+    let f = Object.fromEntries(new FormData(e.target));
+    if (pending) f = { ...pending, code: f.code };
+    try {
+      const r = await api('/login', 'POST', f);
+      if (r.need_totp) {
+        pending = f;
+        $('#lf').innerHTML = `<p class="sub" style="margin:0">Abra a app autenticadora no telemóvel e escreva o código de 6 dígitos da Guitar Academy.</p>
+          <label>Código de verificação<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+          <div id="le" class="msg err" hidden></div><button class="btn btn-dark" style="justify-content:center">Confirmar</button>`;
+        $('#lf input').focus();
+        return;
+      }
+      await boot();
+    } catch (err) { const m = $('#le'); m.hidden = false; m.textContent = err.message; }
   };
 }
+// janela simples só com informação (ex.: palavra-passe temporária)
+function infoModal(title, html) {
+  const dlg = $('#modal');
+  dlg.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${html}<div class="foot"><button class="btn btn-dark sm">Fechar</button></div></form>`;
+  dlg.showModal();
+}
+const tempPwHtml = (name, pw) => `<p class="intro">Entregue esta palavra-passe temporária a <b>${esc(name)}</b> (de preferência pessoalmente ou por telefone). Só é mostrada agora. No primeiro login vai ter de escolher uma nova.</p>
+  <div class="secret" aria-label="Palavra-passe temporária">${esc(pw)}</div>`;
 
 // ---------- shell ----------
 function renderShell() {
   const route = (location.hash.slice(1) || 'inicio').split('/')[0];
   const items = NAV[me.role];
-  const cur = items.find((i) => i[0] === route) ? route : 'inicio';
+  const cur = me.must_change_pw ? 'perfil' : items.find((i) => i[0] === route) ? route : 'inicio';
   app.innerHTML = `<div class="shell"><aside>
     <a class="brand" href="#inicio" aria-label="Guitar Academy — início"><img src="/img/logo-light.png" alt="Guitar Academy Carcavelos" width="150" height="54"></a>
     <nav aria-label="Portal">${items.map(([k, l, i]) => `<a href="#${k}" class="${k === cur ? 'on' : ''}" ${k === cur ? 'aria-current="page"' : ''}>${ic(i)}${l}${k === 'mensagens' && me.unread ? `<span class="badge">${me.unread}</span>` : ''}</a>`).join('')}</nav>
@@ -172,19 +192,66 @@ VIEWS.common.inicio = async (v) => {
       ? d.next.map((l) => lessonItem(l, { who: me.role === 'student' ? 'teacher' : 'student' })).join('') : '<div class="empty">Sem aulas marcadas.</div>'}</div></div>
       ${me.role === 'student' && d.last ? `<div class="panel"><h2>Última aula</h2><div class="list">${lessonItem(d.last)}</div></div>` : ''}</div>`;
   }
-  v.innerHTML = `<h1>Olá, ${esc(first)}</h1><p class="sub">${fmtDate(today())}</p>${top}<div style="margin-top:16px">${announcementsPanel(ann, me.role === 'admin')}</div>`;
+  let adminExtra = '';
+  if (me.role === 'admin') {
+    const backups = await api('/backups').catch(() => []);
+    const warn = me.totp_enabled ? '' : `<div class="warnbox"><b>Proteja a conta de administração</b>Esta conta vê os dados de todos. Ative a verificação em dois passos no <a href="#perfil">Perfil</a>.</div>`;
+    top = warn + top;
+    adminExtra = `<div class="panel" style="margin-top:16px"><h2>Cópias de segurança <a class="btn btn-dark sm" href="/api/backup" download>Descarregar cópia agora</a></h2>
+      <p class="hint" style="margin-top:0">O servidor faz uma cópia automática por dia e guarda as últimas 14. Descarregue uma cópia regularmente (por ex. uma vez por semana) e guarde-a fora do servidor.</p>
+      <p class="hint" style="margin:0">${backups.length ? `Última cópia automática: <b>${esc(backups[0].file.slice(8, 18))}</b> · ${backups.length} guardadas` : 'Ainda sem cópias automáticas.'}</p></div>`;
+  }
+  v.innerHTML = `<h1>Olá, ${esc(first)}</h1><p class="sub">${fmtDate(today())}</p>${top}${adminExtra}<div style="margin-top:16px">${announcementsPanel(ann, me.role === 'admin')}</div>`;
   v.querySelectorAll('[data-del-ann]').forEach((b) => (b.onclick = () => run(async () => { await api('/announcements/' + b.dataset.delAnn, 'DELETE'); VIEWS.common.inicio(v); })));
 };
 
 VIEWS.common.perfil = async (v) => {
-  v.innerHTML = `<h1>Perfil</h1><p class="sub">${esc(me.email)} · ${ROLE[me.role]}</p><div class="grid g2">
-    <form class="panel grid" id="pf"><h2>Os meus dados</h2><label>Nome<input name="name" value="${esc(me.name)}" required></label>
+  const min = me.role === 'admin' ? 12 : 10;
+  v.innerHTML = `<h1>Perfil</h1><p class="sub">${esc(me.email)} · ${ROLE[me.role]}</p>
+    ${me.must_change_pw ? `<div class="warnbox"><b>Defina a sua palavra-passe pessoal</b>Por segurança, a palavra-passe que recebeu é temporária. Escolha uma nova para continuar.</div>` : ''}
+    <div class="grid g2">
+    <form class="panel grid" id="pw"><h2>${me.must_change_pw ? 'Nova palavra-passe' : 'Alterar palavra-passe'}</h2>
+      <label>Palavra-passe atual${me.must_change_pw ? ' (a temporária)' : ''}<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>Nova palavra-passe<input name="next" type="password" minlength="${min}" autocomplete="new-password" required></label>
+      <small class="hint">Pelo menos ${min} caracteres, misturando letras, números ou símbolos. Uma frase curta é ótima, por ex. "Toco-guitarra-às-3as".</small>
+      <button class="btn btn-dark sm" style="justify-self:start">Guardar palavra-passe</button></form>
+    ${me.must_change_pw ? '' : `<form class="panel grid" id="pf"><h2>Os meus dados</h2><label>Nome<input name="name" value="${esc(me.name)}" required></label>
     <label>Telefone<input name="phone" value="${esc(me.phone)}" autocomplete="tel"></label><button class="btn btn-dark sm" style="justify-self:start">Guardar</button></form>
-    <form class="panel grid" id="pw"><h2>Alterar palavra-passe</h2><label>Palavra-passe atual<input name="current" type="password" autocomplete="current-password" required></label>
-    <label>Nova palavra-passe (mín. 8 caracteres)<input name="next" type="password" minlength="8" autocomplete="new-password" required></label><button class="btn btn-dark sm" style="justify-self:start">Alterar</button></form></div>`;
+    <div class="panel" id="tfa"></div>`}</div>`;
+  $('#pw').onsubmit = (e) => { e.preventDefault(); run(async () => {
+    const wasTemp = me.must_change_pw;
+    await api('/password', 'POST', Object.fromEntries(new FormData(e.target))); e.target.reset(); toast('Palavra-passe alterada.');
+    if (wasTemp) { await refreshMe(); location.hash = 'inicio'; renderShell(); }
+  }); };
+  if (me.must_change_pw) return;
   $('#pf').onsubmit = (e) => { e.preventDefault(); run(async () => { await api('/me', 'PATCH', Object.fromEntries(new FormData(e.target))); await refreshMe(); toast('Dados guardados.'); }); };
-  $('#pw').onsubmit = (e) => { e.preventDefault(); run(async () => { await api('/password', 'POST', Object.fromEntries(new FormData(e.target))); e.target.reset(); toast('Palavra-passe alterada.'); }); };
+  drawTfa();
 };
+function drawTfa() {
+  const box = $('#tfa'); if (!box) return;
+  if (me.totp_enabled) {
+    box.innerHTML = `<h2>Verificação em dois passos <span class="pill done">Ativa</span></h2>
+      <p class="hint" style="margin-top:0">Ao entrar, além da palavra-passe é pedido um código da app autenticadora.</p>
+      <form class="grid" id="tfaOff"><label>Palavra-passe<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>Código atual da app<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <button class="btn btn-danger sm" style="justify-self:start">Desativar</button></form>`;
+    $('#tfaOff').onsubmit = (e) => { e.preventDefault(); run(async () => { await api('/2fa/disable', 'POST', Object.fromEntries(new FormData(e.target))); await refreshMe(); toast('Verificação em dois passos desativada.'); drawTfa(); }); };
+    return;
+  }
+  box.innerHTML = `<h2>Verificação em dois passos</h2>
+    <p class="hint" style="margin-top:0">${me.role === 'admin' ? '<b>Recomendado para administradores.</b> ' : ''}Protege a conta mesmo que alguém descubra a palavra-passe. Precisa de uma app como Google Authenticator ou Microsoft Authenticator.</p>
+    <button class="btn btn-dark sm" id="tfaStart">Ativar</button>`;
+  $('#tfaStart').onclick = () => run(async () => {
+    const r = await api('/2fa/setup', 'POST', {});
+    box.innerHTML = `<h2>Ativar verificação em dois passos</h2>
+      <ol class="hint steps-list"><li>Na app autenticadora, adicione uma conta lendo este código QR.</li><li>Escreva abaixo o código de 6 dígitos que aparece.</li></ol>
+      <div class="qr">${r.qr}</div>
+      <p class="hint">Não consegue ler o QR? Escreva esta chave na app: <code class="key">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
+      <form class="grid" id="tfaOn"><label>Código de 6 dígitos<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <button class="btn btn-dark sm" style="justify-self:start">Confirmar e ativar</button></form>`;
+    $('#tfaOn').onsubmit = (e) => { e.preventDefault(); run(async () => { await api('/2fa/enable', 'POST', Object.fromEntries(new FormData(e.target))); await refreshMe(); toast('Verificação em dois passos ativada.'); drawTfa(); }); };
+  });
+}
 
 // ---------- mensagens ----------
 VIEWS.common.mensagens = async (v) => {
@@ -359,20 +426,35 @@ VIEWS.admin.pagamentos = async (v) => {
 VIEWS.admin.utilizadores = async (v) => {
   const tab = v.dataset.ut || 'student';
   const rows = await api('/users?role=' + tab);
-  v.innerHTML = `<h1>Utilizadores</h1><p class="sub">Crie contas para alunos e professores. Pode repor a palavra-passe a qualquer momento.</p>
+  const reload = () => VIEWS.admin.utilizadores(v);
+  v.innerHTML = `<h1>Utilizadores</h1><p class="sub">Ao criar uma conta é gerada uma palavra-passe temporária, que a pessoa troca no primeiro login.</p>
     <div class="toolbar"><div class="tabs" style="margin:0">${[['student', 'Alunos'], ['teacher', 'Professores'], ['admin', 'Administradores']].map(([k, l]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div><span class="sp"></span><button class="btn btn-dark sm" id="nu">Novo ${tab === 'student' ? 'aluno' : tab === 'teacher' ? 'professor' : 'administrador'}</button></div>
-    <div class="tblwrap"><table class="tbl"><thead><tr><th>Nome</th><th>Email</th><th>${tab === 'student' ? 'Instrumento' : 'Instrumentos'}</th><th>Telefone</th><th></th></tr></thead><tbody>
-    ${rows.map((u) => `<tr class="${u.active ? '' : 'off'}"><td><b>${esc(u.name)}</b> ${u.active ? '' : '<span class="pill">inativo</span>'}</td><td>${esc(u.email)}</td><td>${esc(u.instruments)}</td><td>${esc(u.phone)}</td><td class="acts"><button class="btn btn-line sm" data-eu="${u.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty" style="border:0">Sem utilizadores.</div></td></tr>'}</tbody></table></div>`;
-  v.querySelectorAll('[data-t]').forEach((b) => (b.onclick = () => { v.dataset.ut = b.dataset.t; VIEWS.admin.utilizadores(v); }));
+    <div class="tblwrap"><table class="tbl"><thead><tr><th>Nome</th><th>Email</th><th>${tab === 'student' ? 'Encarregado de educação' : 'Instrumentos'}</th><th>${tab === 'student' ? 'Consentimento RGPD' : 'Telefone'}</th><th></th></tr></thead><tbody>
+    ${rows.map((u) => `<tr class="${u.active ? '' : 'off'}"><td><b>${esc(u.name)}</b> ${u.active ? '' : '<span class="pill">inativo</span>'} ${u.totp_enabled ? '<span class="pill done" title="Verificação em dois passos ativa">2 passos</span>' : ''} ${u.must_change_pw ? '<span class="pill pending" title="Ainda não trocou a palavra-passe temporária">por ativar</span>' : ''}</td>
+      <td>${esc(u.email)}</td>
+      <td>${tab === 'student' ? esc(u.guardian_name || '—') : esc(u.instruments)}</td>
+      <td>${tab === 'student' ? (u.consent_date ? esc(u.consent_date) : '<span class="pill cancelled">em falta</span>') : esc(u.phone)}</td>
+      <td class="acts"><button class="btn btn-line sm" data-eu="${u.id}">Editar</button> <a class="btn btn-line sm" href="/api/users/${u.id}/export" download>Exportar dados</a> <button class="btn btn-danger sm" data-du="${u.id}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty" style="border:0">Sem utilizadores.</div></td></tr>'}</tbody></table></div>
+    ${tab === 'student' ? '<p class="hint" style="margin-top:12px">Para alunos menores, registe o encarregado de educação e a data em que ele autorizou o tratamento dos dados (RGPD).</p>' : ''}`;
+  v.querySelectorAll('[data-t]').forEach((b) => (b.onclick = () => { v.dataset.ut = b.dataset.t; reload(); }));
   const base = [{ name: 'name', label: 'Nome', required: true }, { name: 'email', label: 'Email', type: 'email', required: true },
     { name: 'instruments', label: 'Instrumento(s)', half: true }, { name: 'phone', label: 'Telefone', half: true }];
-  $('#nu').onclick = () => formModal({ title: 'Nova conta', submit: 'Criar conta',
-    fields: [...base, { name: 'password', label: 'Palavra-passe inicial (mín. 8)', type: 'text', required: true, autocomplete: 'off' }],
-    onSubmit: async (d) => { await api('/users', 'POST', { ...d, role: tab }); toast('Conta criada. Entregue a palavra-passe ao utilizador.'); VIEWS.admin.utilizadores(v); } });
+  const guardian = tab === 'student' ? [{ name: 'guardian_name', label: 'Encarregado de educação', half: true }, { name: 'guardian_contact', label: 'Contacto do encarregado', half: true },
+    { name: 'consent_date', label: 'Data do consentimento RGPD', type: 'date' }] : [];
+  $('#nu').onclick = () => formModal({ title: 'Nova conta', submit: 'Criar conta', fields: [...base, ...guardian],
+    onSubmit: async (d) => { const r = await api('/users', 'POST', { ...d, role: tab }); reload(); setTimeout(() => infoModal('Conta criada', tempPwHtml(d.name, r.temp_password)), 50); } });
   v.querySelectorAll('[data-eu]').forEach((b) => (b.onclick = () => { const u = rows.find((x) => x.id == b.dataset.eu);
     formModal({ title: 'Editar ' + u.name, initial: { ...u, active: !!u.active }, submit: 'Guardar',
-      fields: [...base, { name: 'password', label: 'Nova palavra-passe (deixe vazio para manter)', autocomplete: 'off' }, { name: 'active', label: 'Conta ativa', type: 'checkbox' }],
-      onSubmit: async (d) => { if (!d.password) delete d.password; await api('/users/' + u.id, 'PATCH', d); toast('Guardado.'); VIEWS.admin.utilizadores(v); } }); }));
+      fields: [...base, ...guardian, { name: 'active', label: 'Conta ativa', type: 'checkbox' },
+        { name: 'reset_password', label: 'Gerar nova palavra-passe temporária (termina as sessões abertas)', type: 'checkbox' },
+        ...(u.totp_enabled ? [{ name: 'reset_2fa', label: 'Desativar a verificação em dois passos (perdeu o telemóvel)', type: 'checkbox' }] : [])],
+      onSubmit: async (d) => { const r = await api('/users/' + u.id, 'PATCH', d); reload();
+        if (r.temp_password) setTimeout(() => infoModal('Nova palavra-passe', tempPwHtml(u.name, r.temp_password)), 50); else toast('Guardado.'); } }); }));
+  v.querySelectorAll('[data-du]').forEach((b) => (b.onclick = () => { const u = rows.find((x) => x.id == b.dataset.du);
+    formModal({ title: 'Apagar ' + u.name + '?', submit: 'Apagar definitivamente',
+      intro: 'Apaga a conta e TODOS os dados associados: aulas, mensagens, pagamentos e materiais. Não é possível desfazer. Se precisar de manter registos (por ex. pagamentos para a contabilidade), exporte os dados primeiro ou apenas desative a conta.',
+      fields: [{ name: 'confirm', label: `Para confirmar, escreva o nome: ${u.name}`, required: true, autocomplete: 'off' }],
+      onSubmit: async (d) => { if (d.confirm.trim() !== u.name) throw new Error('O nome não coincide.'); await api('/users/' + u.id, 'DELETE'); toast('Conta e dados apagados.'); reload(); } }); }));
 };
 
 // ---------- admin: horários fixos ----------
@@ -414,10 +496,11 @@ VIEWS.admin.avisos = async (v) => {
 // ---------- admin: contactos ----------
 VIEWS.admin.contactos = async (v) => {
   const rows = await api('/contacts');
-  v.innerHTML = `<h1>Pedidos de contacto</h1><p class="sub">Mensagens enviadas pelo formulário do site.</p><div class="list">${rows.map((c) => `<div class="panel" style="${c.handled ? 'opacity:.6' : ''}">
-    <h2><span>${esc(c.name)} · <a href="mailto:${esc(c.email)}" style="font:500 .9rem var(--sans)">${esc(c.email)}</a></span><button class="btn btn-line sm" data-h="${c.id}" data-v="${c.handled ? 0 : 1}">${c.handled ? 'Reabrir' : 'Marcar como tratado'}</button></h2>
+  v.innerHTML = `<h1>Pedidos de contacto</h1><p class="sub">Mensagens enviadas pelo formulário do site. Apague os pedidos já tratados que não deram inscrição.</p><div class="list">${rows.map((c) => `<div class="panel" style="${c.handled ? 'opacity:.6' : ''}">
+    <h2><span>${esc(c.name)} · <a href="mailto:${esc(c.email)}" style="font:500 .9rem var(--sans)">${esc(c.email)}</a></span><span style="display:flex;gap:6px"><button class="btn btn-line sm" data-h="${c.id}" data-v="${c.handled ? 0 : 1}">${c.handled ? 'Reabrir' : 'Marcar como tratado'}</button><button class="btn btn-danger sm" data-dc="${c.id}">Apagar</button></span></h2>
     <p style="white-space:pre-wrap;margin:0">${esc(c.message)}</p><small style="color:var(--muted)">${esc(c.created_at)}</small></div>`).join('') || '<div class="empty">Sem pedidos.</div>'}</div>`;
   v.querySelectorAll('[data-h]').forEach((b) => (b.onclick = () => run(async () => { await api('/contacts/' + b.dataset.h, 'PATCH', { handled: b.dataset.v === '1' }); VIEWS.admin.contactos(v); })));
+  v.querySelectorAll('[data-dc]').forEach((b) => (b.onclick = () => confirmBox('Apagar este pedido de contacto? (RGPD: não guarde dados mais tempo do que o necessário)') && run(async () => { await api('/contacts/' + b.dataset.dc, 'DELETE'); VIEWS.admin.contactos(v); })));
 };
 
 // ---------- arranque ----------

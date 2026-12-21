@@ -1,20 +1,26 @@
-# Blueprint do Render: https://render.com/docs/blueprint-spec
+# Blueprint do Render para PRODUÇÃO: https://render.com/docs/blueprint-spec
+# Plano pago (Starter) com disco persistente: a base de dados e as cópias de segurança não se perdem.
 services:
   - type: web
     name: guitar-academy
     runtime: node
-    plan: free            # pré-visualização. Para uso real: plan starter + disco (ver README)
-    buildCommand: npm install
+    plan: starter
+    region: frankfurt     # servidores na UE (RGPD)
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
-    healthCheckPath: /
+    healthCheckPath: /healthz
+    disk:
+      name: dados
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
         value: 22
+      - key: DATA_DIR
+        value: /var/data
       - key: ADMIN_EMAIL
         sync: false       # o Render pede-lhe este valor
       - key: ADMIN_PASSWORD
-        sync: false       # o Render pede-lhe este valor
-      - key: SEED_DEMO
-        value: "1"        # carrega alunos/aulas fictícios. APAGUE esta variável em produção
+        sync: false       # pelo menos 12 caracteres; altere-a depois do 1.º login

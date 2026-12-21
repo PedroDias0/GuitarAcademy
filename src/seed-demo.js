@@ -3,6 +3,10 @@
 const { db, hashPassword } = require('./db');
 
 function run() {
+if (process.env.NODE_ENV === 'production') {
+  console.error('Recusado: dados de demonstração não podem ser criados em produção.');
+  return;
+}
 if (db.prepare("SELECT COUNT(*) c FROM users WHERE role<>'admin'").get().c > 0) {
   console.log('Já existem utilizadores — nada a fazer.');
   return;

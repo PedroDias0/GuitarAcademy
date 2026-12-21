@@ -102,6 +102,20 @@ CREATE TABLE IF NOT EXISTS closed_days (
 const lessonCols = db.prepare('PRAGMA table_info(lessons)').all().map((c) => c.name);
 if (!lessonCols.includes('cancel_reason')) db.exec("ALTER TABLE lessons ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''");
 if (!lessonCols.includes('cancelled_by')) db.exec("ALTER TABLE lessons ADD COLUMN cancelled_by TEXT NOT NULL DEFAULT ''");
+function addCols(table, defs) {
+  const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  for (const [name, def] of Object.entries(defs)) if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+}
+addCols('users', {
+  must_change_pw: 'INTEGER NOT NULL DEFAULT 0',   // obriga a trocar a palavra-passe temporária no 1.º login
+  totp_secret: "TEXT NOT NULL DEFAULT ''",        // verificação em dois passos (app autenticadora)
+  totp_enabled: 'INTEGER NOT NULL DEFAULT 0',
+  totp_last: 'INTEGER NOT NULL DEFAULT 0',        // último código aceite (impede reutilização)
+  guardian_name: "TEXT NOT NULL DEFAULT ''",      // encarregado de educação (alunos menores)
+  guardian_contact: "TEXT NOT NULL DEFAULT ''",
+  consent_date: "TEXT NOT NULL DEFAULT ''",       // data em que o consentimento RGPD foi registado
+});
+addCols('contacts', { consent_at: "TEXT NOT NULL DEFAULT ''" });
 
 // ---------- palavras-passe (scrypt, sem dependências) ----------
 function hashPassword(pw) {
@@ -149,8 +163,10 @@ function ensureAdmin() {
   const email = (process.env.ADMIN_EMAIL || 'admin@guitaracademy.local').toLowerCase();
   const generated = !process.env.ADMIN_PASSWORD;
   const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
-  db.prepare("INSERT INTO users(name,email,pw_hash,role) VALUES (?,?,?,'admin')")
-    .run('Administração', email, hashPassword(pw));
+  // palavra-passe gerada: tem de ser trocada no 1.º login
+  db.prepare("INSERT INTO users(name,email,pw_hash,role,must_change_pw) VALUES (?,?,?,'admin',?)")
+    .run('Administração', email, hashPassword(pw), generated ? 1 : 0);
+  if (!generated && pw.length < 12) console.warn('AVISO: ADMIN_PASSWORD tem menos de 12 caracteres. Altere-a no portal.');
   console.log('\n=== Administrador criado ===');
   console.log(`  email: ${email}`);
   if (generated) console.log(`  palavra-passe (guarde-a e altere-a no portal): ${pw}`);

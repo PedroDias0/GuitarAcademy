@@ -119,3 +119,12 @@ aside .badge{color:#1a0d05}
 .locked{font-size:.82rem;color:var(--muted);text-align:right;line-height:1.4;max-width:220px}
 .locked a{color:var(--amber-d);font-weight:600}
 dialog .intro{margin:-4px 0 0;color:var(--muted);font-size:.93rem}
+
+/* segurança */
+.warnbox{background:#fff4e5;border:1px solid #f5c98a;border-radius:12px;padding:14px 18px;margin-bottom:16px;color:#5c3a00}
+.warnbox b{display:block;margin-bottom:2px;color:#3d2600}.warnbox a{color:var(--amber-d);font-weight:600}
+.hint{font-size:.86rem;color:var(--muted);margin:0;line-height:1.5}
+.steps-list{padding-left:18px;margin:0 0 10px}
+.qr{width:200px;height:200px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;margin:6px 0 10px}.qr svg{width:100%;height:100%;display:block}
+code.key,.secret{font-family:ui-monospace,Consolas,monospace;background:#f4f2ec;border-radius:8px;padding:2px 8px;word-break:break-all}
+.secret{display:block;font-size:1.5rem;letter-spacing:.06em;padding:14px 18px;text-align:center;user-select:all;margin-top:4px}

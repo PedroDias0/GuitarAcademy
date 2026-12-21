@@ -9,8 +9,7 @@
 <meta property="og:title" content="Guitar Academy Carcavelos">
 <meta property="og:description" content="Aulas de música individuais e personalizadas em Carcavelos.">
 <meta property="og:image" content="/img/icon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" type="image/png" href="/img/favicon.png">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
@@ -216,6 +215,7 @@
       <label>Nome<input name="name" autocomplete="name" required></label>
       <label>Email<input name="email" type="email" autocomplete="email" required></label>
       <label>Mensagem<textarea name="message" required placeholder="Instrumento, idade do aluno, horários que prefere…"></textarea></label>
+      <label class="consent"><input type="checkbox" name="consent" required> <span>Li e aceito a <a href="/privacidade" target="_blank">política de privacidade</a>. Os meus dados servem apenas para responder a este pedido.</span></label>
       <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
       <button class="btn btn-primary" type="submit">Enviar mensagem</button>
       <div id="contactMsg" role="status"></div>
@@ -229,10 +229,10 @@
     <div class="cols">
       <div><img src="/img/logo-light.png" width="123" height="44" alt="Guitar Academy Carcavelos"><p>Aulas de música gradual, direcionada e personalizada, desde 2022.</p></div>
       <div><h4>Escola</h4><ul><li><a href="#sobre">Sobre</a></li><li><a href="#equipa">Equipa</a></li><li><a href="#aulas">Aulas</a></li><li><a href="#precos">Preços</a></li></ul></div>
-      <div><h4>Informação</h4><ul><li><a href="#horarios">Horários</a></li><li><a href="#normas">Normas</a></li><li><a href="#contacto">Contacto</a></li><li><a href="/portal">Portal</a></li></ul></div>
+      <div><h4>Informação</h4><ul><li><a href="#horarios">Horários</a></li><li><a href="#normas">Normas</a></li><li><a href="#contacto">Contacto</a></li><li><a href="/portal">Portal</a></li><li><a href="/privacidade">Privacidade</a></li></ul></div>
       <div><h4>Contacto</h4><ul><li>R. Dr. Manuel de Arriaga 5, Loja 18<br>2775-609 Carcavelos</li><li><a href="tel:+351917865926">+351 917 865 926</a></li></ul></div>
     </div>
-    <div class="bottom"><span>© <span id="yr"></span> Guitar Academy Carcavelos</span><span><a href="/portal">Entrar no portal</a></span></div>
+    <div class="bottom"><span>© <span id="yr"></span> Guitar Academy Carcavelos</span><span><a href="/privacidade">Política de privacidade</a> · <a href="/portal">Entrar no portal</a></span></div>
   </div>
 </footer>
 <script src="/site.js"></script>

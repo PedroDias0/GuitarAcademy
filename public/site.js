@@ -24,6 +24,8 @@ document.getElementById('contactForm').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target, out = document.getElementById('contactMsg');
   const body = Object.fromEntries(new FormData(f));
+  body.consent = f.consent.checked;
+  if (!body.consent) { const o = document.getElementById('contactMsg'); o.className = 'msg err'; o.textContent = 'Aceite a política de privacidade para enviar.'; return; }
   out.className = 'msg'; out.textContent = 'A enviar…';
   try {
     const r = await fetch('/api/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

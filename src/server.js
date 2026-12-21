@@ -1,9 +1,16 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const path = require('node:path');
+const fs = require('node:fs');
 const { db, hashPassword, verifyPassword } = require('./db');
+const sec = require('./security');
+const QRCode = require('qrcode');
 
-if (process.env.SEED_DEMO === '1') require('./seed-demo')(); // só para pré-visualizações
+// Dados de demonstração: só em desenvolvimento. Em produção são recusados.
+if (process.env.SEED_DEMO === '1') {
+  if (process.env.NODE_ENV === 'production') console.warn('AVISO: SEED_DEMO ignorado em produção (contas com palavra-passe pública).');
+  else require('./seed-demo')();
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -18,8 +25,12 @@ app.use((req, res, next) => {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
     'Content-Security-Policy':
-      "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; frame-src https://www.google.com; base-uri 'self'; form-action 'self'",
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
   });
+  // obriga o browser a usar sempre HTTPS durante 1 ano
+  if (SECURE) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store'); // dados pessoais não ficam em cache
   next();
 });
 
@@ -55,14 +66,19 @@ function createSession(res, userId) {
     'Set-Cookie',
     `sid=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${SECURE ? '; Secure' : ''}`
   );
+  return id;
 }
+// limpa sessões expiradas de hora a hora
+const cleanSessions = () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+cleanSessions();
+setInterval(cleanSessions, 3600e3).unref();
 app.use((req, res, next) => {
   const sid = parseCookies(req).sid;
   req.user = null;
   if (sid) {
     const row = db
       .prepare(
-        `SELECT u.id,u.name,u.email,u.role,u.instruments,u.phone,u.active,s.expires_at
+        `SELECT u.id,u.name,u.email,u.role,u.instruments,u.phone,u.active,u.must_change_pw,u.totp_enabled,s.expires_at,s.id sid
          FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?`
       )
       .get(sid);
@@ -83,40 +99,55 @@ app.use('/api', (req, res, next) => {
 });
 const auth = (...roles) => (req, res, next) => {
   if (!req.user) return bad(res, 'Sessão expirada. Inicie sessão novamente.', 401);
+  // palavra-passe temporária: só deixa ver o perfil e trocá-la
+  const p = req.originalUrl.split('?')[0];
+  if (req.user.must_change_pw && !['/api/me', '/api/password'].includes(p))
+    return bad(res, 'Tem de definir uma nova palavra-passe antes de continuar.', 403);
   if (roles.length && !roles.includes(req.user.role)) return bad(res, 'Sem permissão', 403);
   next();
 };
 
 // limite simples de tentativas de login
 const attempts = new Map();
-function tooMany(key) {
+function tooMany(key, limit = 8) {
   const now = Date.now();
   const a = (attempts.get(key) || []).filter((t) => now - t < 15 * 60e3);
   attempts.set(key, a);
-  return a.length >= 8;
+  return a.length >= limit;
 }
 
 // ---------------- público ----------------
 app.post('/api/contact', (req, res) => {
   const name = str(req.body.name, 120), email = str(req.body.email, 200), message = str(req.body.message, 3000);
   if (!name || !isEmail(email) || message.length < 5) return bad(res, 'Preencha nome, email válido e mensagem.');
+  if (req.body.consent !== true) return bad(res, 'Tem de aceitar a política de privacidade para nos contactar.');
   if (str(req.body.website)) return res.json({ ok: true }); // honeypot
   const k = 'c' + req.ip;
   if (tooMany(k)) return bad(res, 'Demasiados pedidos. Tente mais tarde.', 429);
   attempts.get(k).push(Date.now());
-  db.prepare('INSERT INTO contacts(name,email,message) VALUES (?,?,?)').run(name, email, message);
+  db.prepare("INSERT INTO contacts(name,email,message,consent_at) VALUES (?,?,?,datetime('now'))").run(name, email, message);
   res.json({ ok: true });
 });
 
 // ---------------- autenticação ----------------
+// hash fictício: a verificação demora o mesmo com ou sem conta (não revela que emails existem)
+const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 app.post('/api/login', (req, res) => {
   const email = str(req.body.email, 200).toLowerCase(), pw = str(req.body.password, 200);
-  const key = 'l' + req.ip + email;
-  if (tooMany(key)) return bad(res, 'Demasiadas tentativas. Aguarde 15 minutos.', 429);
+  const key = 'l' + req.ip + email, ipKey = 'i' + req.ip;
+  if (tooMany(key) || tooMany(ipKey, 40)) return bad(res, 'Demasiadas tentativas. Aguarde 15 minutos.', 429);
   const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-  if (!u || !u.active || !verifyPassword(pw, u.pw_hash)) {
-    attempts.get(key).push(Date.now());
-    return bad(res, 'Email ou palavra-passe incorretos.', 401);
+  const ok = verifyPassword(pw, u ? u.pw_hash : DUMMY_HASH);
+  const fail = (msg = 'Email ou palavra-passe incorretos.') => {
+    attempts.get(key).push(Date.now()); attempts.get(ipKey).push(Date.now());
+    return bad(res, msg, 401);
+  };
+  if (!u || !u.active || !ok) return fail();
+  if (u.totp_enabled) {
+    if (!str(req.body.code, 10)) return res.json({ need_totp: true });
+    const step = sec.verifyTotp(u.totp_secret, req.body.code, u.totp_last);
+    if (!step) return fail('Código de verificação inválido.');
+    db.prepare('UPDATE users SET totp_last=? WHERE id=?').run(step, u.id);
   }
   createSession(res, u.id);
   res.json({ ok: true });
@@ -129,15 +160,44 @@ app.post('/api/logout', (req, res) => {
 });
 app.get('/api/me', auth(), (req, res) => {
   const unread = db.prepare('SELECT COUNT(*) c FROM messages WHERE to_id=? AND read_at IS NULL').get(req.user.id).c;
-  const { expires_at, active, ...u } = req.user;
+  const { expires_at, active, sid, ...u } = req.user;
   res.json({ ...u, unread });
 });
 app.post('/api/password', auth(), (req, res) => {
   const cur = str(req.body.current, 200), next = str(req.body.next, 200);
-  if (next.length < 8) return bad(res, 'A nova palavra-passe deve ter pelo menos 8 caracteres.');
   const u = db.prepare('SELECT pw_hash FROM users WHERE id=?').get(req.user.id);
   if (!verifyPassword(cur, u.pw_hash)) return bad(res, 'Palavra-passe atual incorreta.', 403);
-  db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(hashPassword(next), req.user.id);
+  if (cur === next) return bad(res, 'A nova palavra-passe tem de ser diferente da atual.');
+  const problem = sec.passwordProblem(next, req.user);
+  if (problem) return bad(res, problem);
+  db.prepare('UPDATE users SET pw_hash=?, must_change_pw=0 WHERE id=?').run(hashPassword(next), req.user.id);
+  // termina as outras sessões abertas (por exemplo noutro computador)
+  db.prepare('DELETE FROM sessions WHERE user_id=? AND id<>?').run(req.user.id, req.user.sid);
+  res.json({ ok: true });
+});
+
+// ---------------- verificação em dois passos ----------------
+app.post('/api/2fa/setup', auth(), async (req, res) => {
+  if (req.user.totp_enabled) return bad(res, 'A verificação em dois passos já está ativa.');
+  const secret = sec.newTotpSecret();
+  db.prepare('UPDATE users SET totp_secret=? WHERE id=?').run(secret, req.user.id);
+  const uri = sec.totpUri(secret, req.user.email);
+  const qr = await QRCode.toString(uri, { type: 'svg', margin: 1, width: 200 });
+  res.json({ secret, qr });
+});
+app.post('/api/2fa/enable', auth(), (req, res) => {
+  const u = db.prepare('SELECT totp_secret,totp_enabled FROM users WHERE id=?').get(req.user.id);
+  if (u.totp_enabled) return bad(res, 'Já está ativa.');
+  const step = sec.verifyTotp(u.totp_secret, req.body.code, 0);
+  if (!step) return bad(res, 'Código inválido. Confirme a hora do telemóvel e tente de novo.');
+  db.prepare('UPDATE users SET totp_enabled=1, totp_last=? WHERE id=?').run(step, req.user.id);
+  res.json({ ok: true });
+});
+app.post('/api/2fa/disable', auth(), (req, res) => {
+  const u = db.prepare('SELECT pw_hash,totp_secret,totp_last FROM users WHERE id=?').get(req.user.id);
+  if (!verifyPassword(str(req.body.password, 200), u.pw_hash)) return bad(res, 'Palavra-passe incorreta.', 403);
+  if (!sec.verifyTotp(u.totp_secret, req.body.code, u.totp_last)) return bad(res, 'Código inválido.', 403);
+  db.prepare("UPDATE users SET totp_enabled=0, totp_secret='', totp_last=0 WHERE id=?").run(req.user.id);
   res.json({ ok: true });
 });
 app.patch('/api/me', auth(), (req, res) => {
@@ -148,7 +208,7 @@ app.patch('/api/me', auth(), (req, res) => {
 });
 
 // ---------------- utilizadores (admin) ----------------
-const userCols = 'id,name,email,role,instruments,phone,bio,active,created_at';
+const userCols = 'id,name,email,role,instruments,phone,bio,active,created_at,totp_enabled,must_change_pw,guardian_name,guardian_contact,consent_date';
 app.get('/api/users', auth('admin'), (req, res) => {
   const role = str(req.query.role, 10);
   const rows = role
@@ -156,17 +216,21 @@ app.get('/api/users', auth('admin'), (req, res) => {
     : db.prepare(`SELECT ${userCols} FROM users ORDER BY role,name`).all();
   res.json(rows);
 });
+// Conta nova: a escola não escolhe a palavra-passe; é gerada uma temporária, que o utilizador troca no 1.º login.
 app.post('/api/users', auth('admin'), (req, res) => {
   const b = req.body, role = str(b.role, 10), email = str(b.email, 200).toLowerCase(), name = str(b.name, 120);
-  const pw = str(b.password, 200);
   if (!['student', 'teacher', 'admin'].includes(role)) return bad(res, 'Perfil inválido.');
   if (!name || !isEmail(email)) return bad(res, 'Nome e email válido são obrigatórios.');
-  if (pw.length < 8) return bad(res, 'A palavra-passe inicial deve ter pelo menos 8 caracteres.');
+  const consent = str(b.consent_date, 10);
+  if (consent && !isDate(consent)) return bad(res, 'Data de consentimento inválida.');
   if (db.prepare('SELECT 1 FROM users WHERE email=?').get(email)) return bad(res, 'Já existe um utilizador com esse email.', 409);
+  const temp = sec.tempPassword();
   const r = db
-    .prepare('INSERT INTO users(name,email,pw_hash,role,instruments,phone,bio) VALUES (?,?,?,?,?,?,?)')
-    .run(name, email, hashPassword(pw), role, str(b.instruments, 200), str(b.phone, 40), str(b.bio, 1000));
-  res.json({ id: Number(r.lastInsertRowid) });
+    .prepare(`INSERT INTO users(name,email,pw_hash,role,instruments,phone,bio,guardian_name,guardian_contact,consent_date,must_change_pw)
+              VALUES (?,?,?,?,?,?,?,?,?,?,1)`)
+    .run(name, email, hashPassword(temp), role, str(b.instruments, 200), str(b.phone, 40), str(b.bio, 1000),
+      str(b.guardian_name, 120), str(b.guardian_contact, 200), consent);
+  res.json({ id: Number(r.lastInsertRowid), temp_password: temp });
 });
 app.patch('/api/users/:id', auth('admin'), (req, res) => {
   const id = +req.params.id, b = req.body;
@@ -177,22 +241,50 @@ app.patch('/api/users/:id', auth('admin'), (req, res) => {
   if (!isEmail(email)) return bad(res, 'Email inválido.');
   const clash = db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(email, id);
   if (clash) return bad(res, 'Já existe um utilizador com esse email.', 409);
-  db.prepare('UPDATE users SET name=?,email=?,instruments=?,phone=?,bio=?,active=? WHERE id=?').run(
-    b.name != null ? str(b.name, 120) || u.name : u.name,
-    email,
-    b.instruments != null ? str(b.instruments, 200) : u.instruments,
-    b.phone != null ? str(b.phone, 40) : u.phone,
-    b.bio != null ? str(b.bio, 1000) : u.bio,
-    b.active != null ? (b.active ? 1 : 0) : u.active,
-    id
+  const consent = b.consent_date != null ? str(b.consent_date, 10) : u.consent_date;
+  if (consent && !isDate(consent)) return bad(res, 'Data de consentimento inválida.');
+  const keep = (k, max) => (b[k] != null ? str(b[k], max) : u[k]);
+  db.prepare(`UPDATE users SET name=?,email=?,instruments=?,phone=?,bio=?,active=?,guardian_name=?,guardian_contact=?,consent_date=? WHERE id=?`).run(
+    keep('name', 120) || u.name, email, keep('instruments', 200), keep('phone', 40), keep('bio', 1000),
+    b.active != null ? (b.active ? 1 : 0) : u.active, keep('guardian_name', 120), keep('guardian_contact', 200), consent, id
   );
-  if (b.password) {
-    const pw = str(b.password, 200);
-    if (pw.length < 8) return bad(res, 'A palavra-passe deve ter pelo menos 8 caracteres.');
-    db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(hashPassword(pw), id);
+  const out = { ok: true };
+  if (b.reset_password) {
+    out.temp_password = sec.tempPassword();
+    db.prepare('UPDATE users SET pw_hash=?, must_change_pw=1 WHERE id=?').run(hashPassword(out.temp_password), id);
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
   }
+  if (b.reset_2fa) db.prepare("UPDATE users SET totp_enabled=0, totp_secret='', totp_last=0 WHERE id=?").run(id);
   if (b.active === false) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+  res.json(out);
+});
+// RGPD — direito de acesso/portabilidade: todos os dados de uma pessoa num ficheiro
+app.get('/api/users/:id/export', auth('admin'), (req, res) => {
+  const id = +req.params.id;
+  const u = db.prepare(`SELECT ${userCols} FROM users WHERE id=?`).get(id);
+  if (!u) return bad(res, 'Utilizador não encontrado.', 404);
+  const data = {
+    exportado_em: new Date().toISOString(),
+    utilizador: u,
+    horarios: db.prepare('SELECT * FROM enrollments WHERE student_id=? OR teacher_id=?').all(id, id),
+    aulas: db.prepare('SELECT * FROM lessons WHERE student_id=? OR teacher_id=?').all(id, id),
+    pagamentos: db.prepare('SELECT * FROM payments WHERE student_id=?').all(id),
+    mensagens: db.prepare('SELECT * FROM messages WHERE from_id=? OR to_id=?').all(id, id),
+    materiais: db.prepare('SELECT * FROM materials WHERE teacher_id=? OR student_id=?').all(id, id),
+  };
+  const fname = `dados-${u.name.normalize('NFD').replace(/[^\w]+/g, '-').toLowerCase()}-${todayStr()}.json`;
+  res.set('Content-Disposition', `attachment; filename="${fname}"`);
+  res.type('application/json').send(JSON.stringify(data, null, 2));
+});
+// RGPD — direito ao apagamento: remove a conta e tudo o que lhe está associado
+app.delete('/api/users/:id', auth('admin'), (req, res) => {
+  const id = +req.params.id;
+  if (id === req.user.id) return bad(res, 'Não pode apagar a sua própria conta.');
+  const u = db.prepare('SELECT role FROM users WHERE id=?').get(id);
+  if (!u) return bad(res, 'Utilizador não encontrado.', 404);
+  if (u.role === 'admin' && db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c <= 1)
+    return bad(res, 'Não pode apagar o último administrador.');
+  db.prepare('DELETE FROM users WHERE id=?').run(id); // aulas, mensagens, pagamentos… apagados em cascata
   res.json({ ok: true });
 });
 
@@ -525,6 +617,10 @@ app.delete('/api/closed-days/:date', auth('admin'), (req, res) => {
 app.get('/api/contacts', auth('admin'), (req, res) => {
   res.json(db.prepare('SELECT * FROM contacts ORDER BY handled, created_at DESC LIMIT 200').all());
 });
+app.delete('/api/contacts/:id', auth('admin'), (req, res) => {
+  db.prepare('DELETE FROM contacts WHERE id=?').run(+req.params.id);
+  res.json({ ok: true });
+});
 app.patch('/api/contacts/:id', auth('admin'), (req, res) => {
   db.prepare('UPDATE contacts SET handled=? WHERE id=?').run(req.body.handled ? 1 : 0, +req.params.id);
   res.json({ ok: true });
@@ -572,6 +668,31 @@ app.get('/api/dashboard', auth(), (req, res) => {
       .get(u.id, today).c;
   }
   res.json(out);
+});
+
+// ---------------- cópias de segurança ----------------
+const BACKUP_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'backups');
+function runBackup() {
+  try { const f = sec.backupDb(db, BACKUP_DIR); console.log('Cópia de segurança:', path.basename(f)); }
+  catch (e) { console.error('ERRO na cópia de segurança:', e.message); }
+}
+runBackup();                                  // ao arrancar
+setInterval(runBackup, 24 * 3600e3).unref();  // e uma vez por dia (guarda as últimas 14)
+// o admin descarrega uma cópia para guardar fora do servidor
+app.get('/api/backup', auth('admin'), (req, res) => {
+  const tmp = path.join(BACKUP_DIR, `download-${crypto.randomBytes(6).toString('hex')}.db`);
+  db.exec(`VACUUM INTO '${tmp}'`);
+  res.download(tmp, `guitar-academy-${todayStr()}.db`, () => fs.unlink(tmp, () => {}));
+});
+app.get('/api/backups', auth('admin'), (req, res) => {
+  const list = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.startsWith('academy-')).sort().reverse() : [];
+  res.json(list.map((f) => ({ file: f, size: fs.statSync(path.join(BACKUP_DIR, f)).size })));
+});
+
+// ---------------- monitorização ----------------
+// para serviços como UptimeRobot / verificação do Render
+app.get('/healthz', (req, res) => {
+  try { db.prepare('SELECT 1').get(); res.json({ ok: true }); } catch { res.status(500).json({ ok: false }); }
 });
 
 // ---------------- ficheiros estáticos ----------------
