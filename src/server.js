@@ -313,8 +313,17 @@ app.get('/api/lessons', auth(), (req, res) => {
        WHERE ${where.join(' AND ')} ORDER BY l.date,l.time`
     )
     .all(...args);
+  // o servidor decide se o aluno ainda pode desmarcar (hora de Lisboa)
+  if (req.user.role === 'student') for (const l of rows) l.can_cancel = canStudentCancel(l);
   res.json(rows);
 });
+const CANCEL_LIMIT_H = 24; // norma: desmarcar com pelo menos 24 h de antecedência
+function hoursUntil(l) {
+  const lesson = new Date(`${l.date}T${l.time}:00Z`).getTime();
+  const now = new Date(lisbonNow().replace(' ', 'T') + 'Z').getTime();
+  return (lesson - now) / 3600e3;
+}
+const canStudentCancel = (l) => l.status === 'scheduled' && hoursUntil(l) >= CANCEL_LIMIT_H;
 app.post('/api/lessons', auth('teacher', 'admin'), (req, res) => {
   const b = req.body;
   const teacher_id = req.user.role === 'teacher' ? req.user.id : +b.teacher_id;
@@ -335,11 +344,17 @@ app.patch('/api/lessons/:id', auth(), (req, res) => {
     // O aluno só pode desmarcar a sua própria aula com 24h de antecedência (norma 9)
     if (l.student_id !== req.user.id || b.status !== 'cancelled') return bad(res, 'Sem permissão', 403);
     if (l.status !== 'scheduled') return bad(res, 'Esta aula já não pode ser desmarcada.');
-    const lesson = new Date(`${l.date}T${l.time}:00Z`).getTime();
-    const now = new Date(lisbonNow().replace(' ', 'T') + 'Z').getTime();
-    if (lesson - now < 24 * 3600e3)
-      return bad(res, 'Só é possível desmarcar com 24 h de antecedência. Fale com o professor.');
-    db.prepare("UPDATE lessons SET status='cancelled' WHERE id=?").run(l.id);
+    if (!canStudentCancel(l))
+      return bad(res, 'Já não é possível desmarcar: faltam menos de 24 h para a aula. Fale com o professor.');
+    const reason = str(b.reason, 500);
+    if (reason.length < 3) return bad(res, 'Indique o motivo da desmarcação.');
+    db.prepare("UPDATE lessons SET status='cancelled', cancel_reason=?, cancelled_by='student' WHERE id=?").run(reason, l.id);
+    // avisa o professor por mensagem, com o motivo
+    const [y, m, d] = l.date.split('-');
+    db.prepare('INSERT INTO messages(from_id,to_id,body) VALUES (?,?,?)').run(
+      req.user.id, l.teacher_id,
+      `Desmarquei a aula de ${l.instrument} de ${d}/${m}/${y} às ${l.time}.\nMotivo: ${reason}`
+    );
     return res.json({ ok: true });
   }
   if (role === 'teacher' && l.teacher_id !== req.user.id) return bad(res, 'Sem permissão', 403);
@@ -347,11 +362,16 @@ app.patch('/api/lessons/:id', auth(), (req, res) => {
   if (!['scheduled', 'done', 'missed', 'cancelled'].includes(status)) return bad(res, 'Estado inválido.');
   const date = b.date != null ? str(b.date, 10) : l.date, time = b.time != null ? str(b.time, 5) : l.time;
   if (!isDate(date) || !isTime(time)) return bad(res, 'Data ou hora inválida.');
-  db.prepare('UPDATE lessons SET status=?,notes=?,homework=?,date=?,time=? WHERE id=?').run(
+  // motivo do cancelamento: só faz sentido em aulas canceladas
+  let reason = b.cancel_reason != null ? str(b.cancel_reason, 500) : l.cancel_reason;
+  let by = l.cancelled_by;
+  if (status !== 'cancelled') { reason = ''; by = ''; }
+  else if (l.status !== 'cancelled') by = role; // passou agora a cancelada
+  db.prepare('UPDATE lessons SET status=?,notes=?,homework=?,date=?,time=?,cancel_reason=?,cancelled_by=? WHERE id=?').run(
     status,
     b.notes != null ? str(b.notes, 3000) : l.notes,
     b.homework != null ? str(b.homework, 3000) : l.homework,
-    date, time, l.id
+    date, time, reason, by, l.id
   );
   res.json({ ok: true });
 });

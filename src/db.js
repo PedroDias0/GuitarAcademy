@@ -98,6 +98,11 @@ CREATE TABLE IF NOT EXISTS closed_days (
 );
 `);
 
+// ---------- migrações para bases de dados já existentes ----------
+const lessonCols = db.prepare('PRAGMA table_info(lessons)').all().map((c) => c.name);
+if (!lessonCols.includes('cancel_reason')) db.exec("ALTER TABLE lessons ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''");
+if (!lessonCols.includes('cancelled_by')) db.exec("ALTER TABLE lessons ADD COLUMN cancelled_by TEXT NOT NULL DEFAULT ''");
+
 // ---------- palavras-passe (scrypt, sem dependências) ----------
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16);

@@ -113,3 +113,9 @@ aside .badge{color:#1a0d05}
 .tabs button.on{background:var(--ink);border-color:var(--ink)}
 .btn-primary{color:#1a0d05}
 @media(max-width:860px){aside .brand{margin:0 8px 0 0}aside .brand img{height:34px}}
+
+/* desmarcações */
+.note-box.cancel{background:#fdeceb}.note-box.cancel b{color:var(--bad)}
+.locked{font-size:.82rem;color:var(--muted);text-align:right;line-height:1.4;max-width:220px}
+.locked a{color:var(--amber-d);font-weight:600}
+dialog .intro{margin:-4px 0 0;color:var(--muted);font-size:.93rem}

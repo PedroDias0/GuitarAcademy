@@ -56,11 +56,11 @@ let me = null;
 const app = $('#app');
 
 // ---------- modal genérico ----------
-function formModal({ title, fields, initial = {}, submit = 'Guardar', onSubmit }) {
+function formModal({ title, intro = '', fields, initial = {}, submit = 'Guardar', onSubmit }) {
   const dlg = $('#modal');
   const input = (f) => {
     const v = initial[f.name] ?? f.value ?? '';
-    const req = f.required ? 'required' : '';
+    const req = (f.required ? 'required' : '') + (f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : '') + (f.minlength ? ` minlength="${f.minlength}"` : '');
     if (f.type === 'select')
       return `<select name="${f.name}" ${req}>${f.options.map(([val, lab]) => `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
     if (f.type === 'textarea') return `<textarea name="${f.name}" ${req}>${esc(v)}</textarea>`;
@@ -75,7 +75,7 @@ function formModal({ title, fields, initial = {}, submit = 'Guardar', onSubmit }
     if (fields[i].half && fields[i + 1]?.half) { html += `<div class="row">${cell(fields[i])}${cell(fields[i + 1])}</div>`; i++; }
     else html += cell(fields[i]);
   }
-  dlg.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${html}<div id="mErr" class="msg err" hidden></div>
+  dlg.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${intro ? `<p class="intro">${esc(intro)}</p>` : ''}${html}<div id="mErr" class="msg err" hidden></div>
     <div class="foot"><button type="button" class="btn btn-line sm" id="mCancel">Cancelar</button><button class="btn btn-dark sm">${esc(submit)}</button></div></form>`;
   $('#mCancel').onclick = () => dlg.close();
   dlg.querySelector('form').onsubmit = async (e) => {
@@ -130,12 +130,15 @@ async function refreshMe() { me = await api('/me'); }
 window.addEventListener('hashchange', () => { if (me) refreshMe().then(renderShell).catch(() => {}); });
 
 // ---------- componentes ----------
+const CANCELLED_BY = { student: 'pelo aluno', teacher: 'pelo professor', admin: 'pela escola' };
 function lessonItem(l, { who = 'teacher', acts = '' } = {}) {
   const p = dayParts(l.date);
   const name = who === 'teacher' ? l.teacher_name : l.student_name;
+  const cancel = l.status === 'cancelled' && l.cancel_reason
+    ? `<div class="note-box cancel"><b>Motivo da desmarcação${l.cancelled_by ? ' ' + CANCELLED_BY[l.cancelled_by] : ''}</b>${esc(l.cancel_reason)}</div>` : '';
   return `<div class="item"><div class="date"><b>${p.n}</b><small>${esc(p.m)}</small></div>
     <div class="main"><b>${esc(l.instrument)} · ${esc(name)}</b><small>${fmtDate(l.date)} · ${l.time} · ${l.duration} min</small>
-    ${l.notes ? `<div class="note-box"><b>Notas da aula</b>${esc(l.notes)}</div>` : ''}${l.homework ? `<div class="note-box"><b>Trabalho para casa</b>${esc(l.homework)}</div>` : ''}</div>
+    ${cancel}${l.notes ? `<div class="note-box"><b>Notas da aula</b>${esc(l.notes)}</div>` : ''}${l.homework ? `<div class="note-box"><b>Trabalho para casa</b>${esc(l.homework)}</div>` : ''}</div>
     <span class="pill ${l.status}">${STATUS[l.status]}</span><div class="acts">${acts}</div></div>`;
 }
 const announcementsPanel = (rows, admin) => `<div class="panel"><h2>Avisos da escola</h2><div class="list">${rows.length
@@ -228,6 +231,7 @@ const lessonEditModal = (l, done) => formModal({
   fields: [
     { name: 'status', label: 'Estado', type: 'select', options: Object.entries(STATUS) },
     { name: 'date', label: 'Data', type: 'date', half: true, required: true }, { name: 'time', label: 'Hora', type: 'time', half: true, required: true },
+    { name: 'cancel_reason', label: 'Motivo do cancelamento (se cancelada)', type: 'textarea' },
     { name: 'notes', label: 'Notas da aula (visíveis ao aluno)', type: 'textarea' },
     { name: 'homework', label: 'Trabalho para casa', type: 'textarea' },
   ],
@@ -239,9 +243,23 @@ VIEWS.student.aulas = async (v) => {
   const t = today();
   const up = rows.filter((l) => l.date >= t && l.status === 'scheduled'), past = rows.filter((l) => !(l.date >= t && l.status === 'scheduled')).reverse();
   v.innerHTML = `<h1>As minhas aulas</h1><p class="sub">Desmarcações só com 24 h de antecedência. Faltas avisadas a tempo podem ser compensadas em 30 dias.</p>
-    <div class="panel"><h2>Próximas</h2><div class="list">${up.length ? up.map((l) => lessonItem(l, { acts: `<button class="btn btn-danger sm" data-cancel="${l.id}">Desmarcar</button>` })).join('') : '<div class="empty">Sem aulas marcadas.</div>'}</div></div>
+    <div class="panel"><h2>Próximas</h2><div class="list">${up.length ? up.map((l) => lessonItem(l, { acts: l.can_cancel
+      ? `<button class="btn btn-danger sm" data-cancel="${l.id}">Desmarcar</button>`
+      : `<span class="locked">Menos de 24 h: já não dá para desmarcar.<br><a href="#mensagens/${l.teacher_id}">Falar com o professor</a></span>` })).join('') : '<div class="empty">Sem aulas marcadas.</div>'}</div></div>
     <div class="panel" style="margin-top:16px"><h2>Histórico</h2><div class="list">${past.length ? past.slice(0, 40).map((l) => lessonItem(l)).join('') : '<div class="empty">Ainda sem histórico.</div>'}</div></div>`;
-  v.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => confirmBox('Desmarcar esta aula?') && run(async () => { await api('/lessons/' + b.dataset.cancel, 'PATCH', { status: 'cancelled' }); toast('Aula desmarcada.'); VIEWS.student.aulas(v); })));
+  v.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => {
+    const l = up.find((x) => x.id == b.dataset.cancel);
+    formModal({
+      title: 'Desmarcar aula', submit: 'Confirmar desmarcação',
+      intro: `${l.instrument} com ${l.teacher_name} · ${fmtDate(l.date)} às ${l.time}. O professor recebe o motivo por mensagem.`,
+      fields: [{ name: 'reason', label: 'Motivo da desmarcação', type: 'textarea', required: true, minlength: 3, placeholder: 'Ex.: doença, teste na escola, viagem…' }],
+      onSubmit: async (d) => {
+        if (d.reason.trim().length < 3) throw new Error('Escreva o motivo da desmarcação.');
+        await api('/lessons/' + l.id, 'PATCH', { status: 'cancelled', reason: d.reason });
+        toast('Aula desmarcada. O professor foi avisado.'); VIEWS.student.aulas(v);
+      },
+    });
+  }));
 };
 
 async function lessonsPanel(v, who, reload, extraFilters = '') {
